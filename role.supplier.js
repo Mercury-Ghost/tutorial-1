@@ -95,6 +95,22 @@ module.exports = {
         let room = creep.room;
         let hub = utils.FIND.energyHub(room);
         
+        // 检查是否需要补充基地Link（在所有模式下都需要）
+        if (config.ENERGY.FEATURES.LINK_SYSTEM) {
+            const baseLink = utils.FIND.baseLink(room);
+            if (baseLink && baseLink.store) {
+                const linkEnergy = baseLink.store[RESOURCE_ENERGY] || 0;
+                const freeCapacity = baseLink.store.getFreeCapacity(RESOURCE_ENERGY) || 0;
+                
+                // 如果基地Link能量低于阈值且有容量，优先补充
+                if (linkEnergy < config.ROLES.SUPPLIER.CONFIG.BASE_LINK_ENERGY_THRESHOLD && freeCapacity > 0) {
+                    if (this.transferEnergy(creep, baseLink)) {
+                        return true;
+                    }
+                }
+            }
+        }
+        
         // 每N ticks评估一次优先级模式，避免频繁切换
         if (!room.memory.priorityMode || Game.time - room.memory.priorityMode.lastUpdate > 
             config.ROLES.SUPPLIER.CONFIG.PRIORITY_UPDATE_INTERVAL) {
@@ -389,7 +405,23 @@ module.exports = {
             }
         }
         
-        // 5. 补充空的Extension
+        // 5. 补充基地Link（如果Link系统启用）
+        if (config.ENERGY.FEATURES.LINK_SYSTEM) {
+            const baseLink = utils.FIND.baseLink(room);
+            if (baseLink && baseLink.store) {
+                const linkEnergy = baseLink.store[RESOURCE_ENERGY] || 0;
+                const freeCapacity = baseLink.store.getFreeCapacity(RESOURCE_ENERGY) || 0;
+                
+                // 如果基地Link能量低于阈值且有容量，补充
+                if (linkEnergy < config.LINK.THRESHOLDS.BASE_LINK_ENERGY_TARGET && freeCapacity > 0) {
+                    if (this.transferEnergy(creep, baseLink)) {
+                        return true;
+                    }
+                }
+            }
+        }
+        
+        // 6. 补充空的Extension
         let emptyExtensions = room.find(FIND_STRUCTURES, {
             filter: function(structure) {
                 return structure.structureType === STRUCTURE_EXTENSION &&
@@ -404,7 +436,7 @@ module.exports = {
             }
         }
         
-        // 6. 补充空的Spawn
+        // 7. 补充空的Spawn
         let emptySpawns = room.find(FIND_MY_SPAWNS, {
             filter: function(spawn) { 
                 return spawn.store && spawn.store.getFreeCapacity(RESOURCE_ENERGY) > 0; 
@@ -418,7 +450,7 @@ module.exports = {
             }
         }
         
-        // 7. 如果还有能量且没有其他目标，升级控制器
+        // 8. 如果还有能量且没有其他目标，升级控制器
         if (creep.store.getUsedCapacity() > 0) {
             if (creep.room.controller) {
                 if (creep.upgradeController(creep.room.controller) === ERR_NOT_IN_RANGE) {

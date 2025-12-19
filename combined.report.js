@@ -490,10 +490,76 @@ const ReportSystem = {
         console.log('【Tower补满机制】');
         this._reportTowerMechanism(room);
         
+        // Link系统状态
+        if (config.ENERGY.FEATURES.LINK_SYSTEM) {
+            console.log('【Link系统】');
+            this.reportLinkSystem(room);
+        }
+        
         console.log('==========================================================');
         
         // 性能报告
         this.reportPerformance();
+    },
+    
+    /**
+     * Link系统状态报告
+     * @param {Room} room - 房间对象
+     */
+    reportLinkSystem: function(room) {
+        if (!config.ENERGY.FEATURES.LINK_SYSTEM) return;
+        
+        try {
+            const linkManager = require('./structure.link');
+            const utils = require('./utils');
+            const linkReport = linkManager.getLinkEfficiencyReport(room);
+            
+            if (!linkReport.baseLinkExists || !linkReport.controllerLinkExists) {
+                console.log(`  系统状态: Link系统未完全建立`);
+                return;
+            }
+            
+            if (linkReport.baseLinkStatus) {
+                const baseStatus = linkReport.baseLinkStatus;
+                console.log(`  基地Link: ${baseStatus.energy}/${baseStatus.capacity} (${Math.round(baseStatus.ratio * 100)}%) ${baseStatus.cooldown > 0 ? `冷却中:${baseStatus.cooldown}t` : '就绪'}`);
+            }
+            
+            if (linkReport.controllerLinkStatus) {
+                const controllerStatus = linkReport.controllerLinkStatus;
+                console.log(`  控制器Link: ${controllerStatus.energy}/${controllerStatus.capacity} (${Math.round(controllerStatus.ratio * 100)}%) ${controllerStatus.cooldown > 0 ? `冷却中:${controllerStatus.cooldown}t` : '就绪'}`);
+            }
+            
+            if (linkReport.transferStats) {
+                const stats = linkReport.transferStats;
+                const timeSinceLast = Game.time - stats.lastTransfer;
+                console.log(`  传输统计: ${stats.totalTransfers}次传输, ${stats.totalEnergy}总能量`);
+                console.log(`  最后传输: ${timeSinceLast} ticks前`);
+                console.log(`  系统效率: ${linkReport.efficiency}%`);
+                
+                if (timeSinceLast > 50) {
+                    console.log(`  [建议] Link传输间隔较长，检查能量供应`);
+                }
+            }
+            
+            // 检查Link能量状态
+            const baseLink = utils.FIND.baseLink(room);
+            const controllerLink = utils.FIND.controllerLink(room);
+            
+            if (baseLink && controllerLink) {
+                const baseEnergy = baseLink.store ? baseLink.store[RESOURCE_ENERGY] || 0 : 0;
+                const controllerEnergy = controllerLink.store ? controllerLink.store[RESOURCE_ENERGY] || 0 : 0;
+                
+                if (baseEnergy < config.LINK.THRESHOLDS.MIN_ENERGY_TO_SEND) {
+                    console.log(`  [警告] 基地Link能量过低，需要补充`);
+                }
+                
+                if (controllerEnergy < config.CREEP.MIN_ENERGY.LINK_WITHDRAW) {
+                    console.log(`  [警告] 控制器Link能量过低，升级者可能无法获取能量`);
+                }
+            }
+        } catch (error) {
+            console.log(`  Link系统报告失败: ${error.message}`);
+        }
     },
     
     /**
@@ -1042,6 +1108,9 @@ module.exports = {
     },
     reportSecurityStatus: function() {
         ReportSystem.reportSecurityStatus();
+    },
+    reportLinkSystem: function(room) {
+        ReportSystem.reportLinkSystem(room);
     },
     
     // 管理功能

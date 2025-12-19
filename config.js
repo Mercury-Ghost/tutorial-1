@@ -41,7 +41,8 @@ module.exports = {
                 ENERGY_SURPLUS_MULTIPLIER: 1.5,         // 能量富余乘数
                 PROGRESS_PRESSURE_MULTIPLIER: 3,        // 升级进度压力乘数
                 CONTROLLER_LEVEL_FACTOR: 0.3,           // 控制器等级因子
-                STORAGE_ENERGY_THRESHOLD: 5000          // 存储能量阈值
+                STORAGE_ENERGY_THRESHOLD: 5000,         // 存储能量阈值
+                LINK_PRIORITY_ENERGY: 200               // Link优先能量阈值
             }
         },
         
@@ -123,7 +124,8 @@ module.exports = {
                 EXTENSIONS_PER_SUPPLIER: 10,            // 每10个扩展增加1个供给者
                 TOWERS_PER_SUPPLIER: 3,                 // 每3个Tower增加1个供给者
                 MIN_COUNT: 0,                           // 最小供给者数量
-                PRIORITY_UPDATE_INTERVAL: 10            // 优先级模式更新间隔（ticks）
+                PRIORITY_UPDATE_INTERVAL: 10,           // 优先级模式更新间隔（ticks）
+                BASE_LINK_ENERGY_THRESHOLD: 400         // 基地Link能量阈值（低于此值需要补充）
             }
         },
         
@@ -181,7 +183,9 @@ module.exports = {
             CONTAINER_WITHDRAW: 100,                // 从容器提取的最小能量阈值
             STORAGE_LOW: 10000,                     // Storage低能量阈值
             STORAGE_CRITICAL: 5000,                 // Storage临界能量阈值
-            DROPPED_RESOURCE: 50                    // 掉落资源的最小能量阈值
+            DROPPED_RESOURCE: 50,                   // 掉落资源的最小能量阈值
+            LINK_LOW: 100,                          // Link低能量阈值
+            LINK_FULL: 700                          // Link满能量阈值
         },
         // 功能开关
         FEATURES: {
@@ -189,7 +193,8 @@ module.exports = {
             TOWER_REPAIR: true,                     // Tower维修功能
             REPAIRER_BACKUP: true,                  // 维修者备用功能
             DYNAMIC_PRIORITY: true,                 // 动态优先级
-            TOWER_FULL_REPLENISH: true              // Tower补满机制
+            TOWER_FULL_REPLENISH: true,             // Tower补满机制
+            LINK_SYSTEM: true                       // Link系统
         }
     },
     
@@ -207,6 +212,9 @@ module.exports = {
         LIMITS: {
             EXTENSIONS_PER_LEVEL: {                 // 每个控制器等级的扩展数量
                 1: 0, 2: 5, 3: 10, 4: 20, 5: 30, 6: 40, 7: 50, 8: 60
+            },
+            LINKS_PER_LEVEL: {                      // 每个控制器等级的Link数量
+                1: 0, 2: 0, 3: 0, 4: 0, 5: 2, 6: 3, 7: 4, 8: 6
             }
         },
         // 建筑优先级
@@ -217,6 +225,7 @@ module.exports = {
                 [STRUCTURE_TOWER]: 850,
                 [STRUCTURE_STORAGE]: 800,
                 [STRUCTURE_CONTAINER]: 1000,
+                [STRUCTURE_LINK]: 750,
                 [STRUCTURE_ROAD]: 400,
                 DEFAULT: 200
             },
@@ -225,10 +234,30 @@ module.exports = {
                 [STRUCTURE_SPAWN]: 950,
                 [STRUCTURE_EXTENSION]: 900,
                 [STRUCTURE_STORAGE]: 850,
+                [STRUCTURE_LINK]: 825,
                 [STRUCTURE_ROAD]: 600,
                 [STRUCTURE_CONTAINER]: 550,
                 DEFAULT: 400
             }
+        }
+    },
+    
+    // ==================== Link配置 ====================
+    LINK: {
+        // Link能量传输阈值
+        THRESHOLDS: {
+            MIN_ENERGY_TO_SEND: 200,                // 发送能量的最小能量值
+            MAX_ENERGY_TO_SEND: 700,                // 发送能量的最大能量值
+            TARGET_MIN_ENERGY: 100,                 // 目标Link最低能量值（低于此值才接收）
+            COOLDOWN: 1,                            // 传输冷却时间（ticks）
+            BASE_LINK_ENERGY_TARGET: 400,           // 基地Link目标能量值
+            CONTROLLER_LINK_ENERGY_TARGET: 700      // 控制器Link目标能量值
+        },
+        // Link查找配置
+        FIND: {
+            BASE_LINK_RANGE: 5,                     // 基地Link查找范围（距离spawn）
+            CONTROLLER_LINK_RANGE: 3,               // 控制器Link查找范围（距离控制器）
+            CACHE_TTL: 100                          // Link缓存时间（ticks）
         }
     },
     
@@ -312,7 +341,6 @@ module.exports = {
             MAX_LOCK_TICKS: 50,                     // 最大锁定时间
             PATH_REUSE: 20,                         // 路径重用（增加重用次数）
             MIN_DISTANCE_TO_RECALCULATE: 5          // 重新计算路径的最小距离
-            // 移除 MOVE_COOLDOWN: 3 这一行
         },
         // 行为循环避免配置
         ACTION_LOOP: {
@@ -345,7 +373,8 @@ module.exports = {
             TOWER: '#ff00ff',                       // Tower路径颜色
             ATTACK: '#ff0000',                      // 攻击路径颜色
             HEAL: '#00ff00',                        // 治疗路径颜色
-            CLAIM: '#ff00ff'                        // 占领路径颜色
+            CLAIM: '#ff00ff',                       // 占领路径颜色
+            LINK: '#00ffff'                         // Link路径颜色
         }
     },
     
@@ -355,7 +384,8 @@ module.exports = {
         MIN_ENERGY: {
             COLLECT_FROM_HUB: 50,                   // 从能量中心收集的最小能量
             CONTAINER_WITHDRAW: 100,                // 从容器提取的最小能量
-            DROPPED_RESOURCE: 50                    // 掉落资源的最小能量
+            DROPPED_RESOURCE: 50,                   // 掉落资源的最小能量
+            LINK_WITHDRAW: 100                      // 从Link提取的最小能量
         },
         // 单位状态配置
         STATUS: {
@@ -460,6 +490,14 @@ module.exports.validate = function() {
         }
         if (supplierConfig.AVOID_LOOP_TICKS < 1) {
             warnings.push('供给者 AVOID_LOOP_TICKS 应至少为1');
+        }
+    }
+    
+    // 检查Link配置
+    if (module.exports.LINK) {
+        if (module.exports.LINK.THRESHOLDS.MIN_ENERGY_TO_SEND > 
+            module.exports.LINK.THRESHOLDS.MAX_ENERGY_TO_SEND) {
+            warnings.push('LINK MIN_ENERGY_TO_SEND 不应大于 MAX_ENERGY_TO_SEND');
         }
     }
     

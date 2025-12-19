@@ -7,6 +7,7 @@ const report = require('./combined.report');
 const spawnManager = require('./spawn.manager');
 const armyControl = require('./army.control');
 const towerManager = require('./structure.tower');
+const linkManager = require('./structure.link');
 const roleHarvester = require('./role.harvester');
 const roleUpgrader = require('./role.upgrader');
 const roleBuilder = require('./role.builder');
@@ -196,6 +197,11 @@ module.exports.loop = function() {
     // 运行Tower逻辑
     safeRunModule(towerManager, 'run', []);
     
+    // 运行Link管理逻辑（每tick运行）
+    if (config.ENERGY.FEATURES.LINK_SYSTEM) {
+        safeRunModule(linkManager, 'run', []);
+    }
+    
     // 运行军队控制
     safeRunModule(armyControl, 'run', []);
     
@@ -223,6 +229,7 @@ module.exports.loop = function() {
                     
                     if (Game.time % config.GAME.REPORT.DETAILED_INTERVAL === 0) {
                         report.reportDetailedStatus(room);
+                        // 注：Link系统报告现在在reportDetailedStatus内部处理
                     }
                 } catch (error) {
                     report.error(`房间报告失败: ${roomName} - ${error.message}`, 'main');
