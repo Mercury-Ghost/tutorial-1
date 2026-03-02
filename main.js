@@ -1,327 +1,284 @@
-// main.js - 主循环入口
-const config = require('./config');
-const utils = require('./utils');
-const report = require('./combined.report');
+// 主循环入口，系统总控
 
-// 引入各个模块
-const spawnManager = require('./spawn.manager');
-const armyControl = require('./army.control');
-const towerManager = require('./structure.tower');
-const linkManager = require('./structure.link');
-const roleHarvester = require('./role.harvester');
-const roleUpgrader = require('./role.upgrader');
-const roleBuilder = require('./role.builder');
-const roleCarrier = require('./role.carrier');
-const roleSupplier = require('./role.supplier');
-const roleRepairer = require('./role.repairer');
-const moduleCheck = require('./module.check');
+const config = require('./config.index');
+const logger = require('./system.logger');
+const model = require('./system.model');
+const report = require('./system.report');
+const spawnManager = require('./managers.spawn');
+const constructionManager = require('./managers.construction');
+const resourceManager = require('./managers.resource');
+const towerManager = require('./managers.tower');
+const logisticsManager = require('./managers.logistics');
+const roomManager = require('./managers.room');
+const expansionManager = require('./managers.expansion');
+const remoteMiningManager = require('./managers.remoteMining');
+const marketManager = require('./managers.market');
+const upgradeManager = require('./managers.upgrade');
+const taskManager = require('./managers.task');
+const aiManager = require('./managers.ai');
 
-/**
- * 安全运行模块
- * @param {Object} moduleObject - 模块对象
- * @param {string} methodName - 方法名称
- * @param {Array} args - 参数数组
- * @returns {*} 运行结果
- */
-function safeRunModule(moduleObject, methodName, args = []) {
-    const startTime = Game.cpu.getUsed();
-    
-    try {
-        if (!moduleObject || typeof moduleObject[methodName] !== 'function') {
-            throw new Error(`模块方法 ${methodName} 不可用`);
-        }
-        
-        const result = moduleObject[methodName].apply(moduleObject, args);
-        const endTime = Game.cpu.getUsed();
-        const cpuUsage = endTime - startTime;
-        
-        if (config.LOG.DEFAULT_LEVEL >= config.LOG.LEVELS.DEBUG && cpuUsage > 1.0) {
-            report.debug(`${methodName}: ${cpuUsage.toFixed(3)} CPU`, 'performance');
-        }
-        
-        return result;
-    } catch (error) {
-        const endTime = Game.cpu.getUsed();
-        const cpuUsage = endTime - startTime;
-        
-        // 使用正确的错误处理器
-        if (utils.ErrorHandler && utils.ErrorHandler.handleModuleLoadError) {
-            utils.ErrorHandler.handleModuleLoadError(error, methodName, 'run');
-        }
-        
-        report.error(`模块 ${methodName} 运行失败: ${error.message}`, 'main');
-        
-        return null;
-    }
-}
+const roles = require('./roles.index');
+const utils = require('./utils.index');
 
-/**
- * 监控系统健康状况
- */
-function monitorSystemHealth() {
-    const health = {
-        tick: Game.time,
-        cpu: {
-            used: Game.cpu.getUsed(),
-            limit: Game.cpu.limit,
-            bucket: Game.cpu.bucket
-        },
-        memory: {
-            total: RawMemory.get().length,
-            creeps: Object.keys(Memory.creeps || {}).length,
-            rooms: Object.keys(Memory.rooms || {}).length
-        },
-        errors: utils.ErrorHandler ? utils.ErrorHandler.getErrorStats() : { total: 0 }
-    };
-    
-    if (health.cpu.used > health.cpu.limit * 0.9) {
-        report.warn(`CPU使用率过高: ${health.cpu.used.toFixed(1)}/${health.cpu.limit}`, 'health');
-    }
-    
-    if (health.memory.total > 500000) {
-        report.warn(`内存使用过高: ${health.memory.total}字节`, 'health');
-    }
-    
-    if (health.errors.total > 50) {
-        report.warn(`累计错误过多: ${health.errors.total}个`, 'health');
-    }
-    
-    Memory.health = health;
-}
-
-/**
- * 清理过期数据
- */
-function cleanupExpiredData() {
-    if (Memory.performance && Game.time - (Memory.performance.timestamp || 0) > 1000) {
-        delete Memory.performance;
-    }
-    
-    if (Memory.health && Game.time - (Memory.health.tick || 0) > 5000) {
-        delete Memory.health;
-    }
-    
-    if (Memory.errorLogs && Memory.errorLogs.length > 100) {
-        Memory.errorLogs = Memory.errorLogs.slice(-50);
-    }
-}
-
-/**
- * 运行士兵单位
- */
-function runSoldiers() {
-    for (let name in Game.creeps) {
-        let creep = Game.creeps[name];
-        try {
-            switch(creep.memory.role) {
-                case config.ROLES.SOLDIER_MELEE.NAME:
-                    const soldierMelee = require('./soldier.melee');
-                    if (soldierMelee.runSoldier) {
-                        soldierMelee.runSoldier(creep);
-                    }
-                    break;
-                case config.ROLES.SOLDIER_RANGED.NAME:
-                    const soldierRanged = require('./soldier.ranged');
-                    if (soldierRanged.runSoldier) {
-                        soldierRanged.runSoldier(creep);
-                    }
-                    break;
-                case config.ROLES.SOLDIER_HEALER.NAME:
-                    const soldierHealer = require('./soldier.healer');
-                    if (soldierHealer.runSoldier) {
-                        soldierHealer.runSoldier(creep);
-                    }
-                    break;
-                case config.ROLES.SOLDIER_CLAIMER.NAME:
-                    const soldierClaimer = require('./soldier.claimer');
-                    if (soldierClaimer.runSoldier) {
-                        soldierClaimer.runSoldier(creep);
-                    }
-                    break;
-            }
-        } catch (error) {
-            report.error(`士兵运行失败: ${creep.name} - ${error.message}`, 'main');
-        }
-    }
-}
-
-/**
- * 主循环
- */
+// 主循环
 module.exports.loop = function() {
-    // 每tick开始时清理过期缓存
-    if (utils.CACHE && utils.CACHE.clearExpired) {
-        utils.CACHE.clearExpired();
-    }
-    
-    // 验证配置（每500ticks）
-    if (Game.time % 500 === 0) {
-        try {
-            const validation = config.validate();
-            if (!validation.valid) {
-                report.error('配置验证失败', 'main', null);
-                validation.errors.forEach(error => report.error(error, 'config.validate', null));
-            }
-        } catch (e) {
-            report.error(`配置验证异常: ${e.message}`, 'main', null);
-        }
-    }
-    
-    // 监控系统健康状况（每100ticks）
-    if (Game.time % 100 === 0) {
-        monitorSystemHealth();
-    }
-    
-    // 清理内存
-    if (Game.time % config.GAME.MEMORY.CLEANUP_INTERVAL === 0) {
-        safeRunModule(utils.GAME, 'cleanupMemory', []);
-    }
-    
-    // 清理路径缓存
-    if (Game.time % 50 === 0) {
-        if (utils.PATH && utils.PATH.cleanupPathCache) {
-            safeRunModule(utils.PATH, 'cleanupPathCache', []);
-        }
-    }
-    
-    // 清理过期数据
-    cleanupExpiredData();
-    
-    // 运行模块检查（每1000ticks）
-    if (Game.time % 1000 === 0) {
-        if (typeof moduleCheck.loop === 'function') {
-            moduleCheck.loop();
-        }
-    }
-    
-    // 运行Tower逻辑
-    safeRunModule(towerManager, 'run', []);
-    
-    // 运行Link管理逻辑（每tick运行）
-    if (config.ENERGY.FEATURES.LINK_SYSTEM) {
-        safeRunModule(linkManager, 'run', []);
-    }
-    
-    // 运行军队控制
-    safeRunModule(armyControl, 'run', []);
-    
-    // 运行角色逻辑
-    safeRunModule(roleHarvester, 'run', []);
-    safeRunModule(roleUpgrader, 'run', []);
-    safeRunModule(roleBuilder, 'run', []);
-    safeRunModule(roleCarrier, 'run', []);
-    safeRunModule(roleSupplier, 'run', []);
-    safeRunModule(roleRepairer, 'run', []);
-    
-    // 运行生成管理
-    safeRunModule(spawnManager, 'run', []);
-    
-    // 运行所有士兵
-    runSoldiers();
-    
-    // 报告状态
-    if (Game.time % config.GAME.REPORT.INTERVAL === 0) {
-        for (let roomName in Game.rooms) {
-            let room = Game.rooms[roomName];
+    try {
+        // 清理内存
+        cleanupMemory();
+        
+        // 更新模型
+        model.updateAllRoomModels();
+        
+        // 处理每个房间
+        for (const roomName in Game.rooms) {
+            const room = Game.rooms[roomName];
+            
+            // 只处理有控制器的房间
             if (room.controller && room.controller.my) {
-                try {
-                    report.reportRoomStatus(room);
-                    
-                    if (Game.time % config.GAME.REPORT.DETAILED_INTERVAL === 0) {
-                        report.reportDetailedStatus(room);
-                        // 注：Link系统报告现在在reportDetailedStatus内部处理
-                    }
-                } catch (error) {
-                    report.error(`房间报告失败: ${roomName} - ${error.message}`, 'main');
-                }
+                handleRoom(room);
             }
         }
-    }
-    
-    // 性能报告（每200ticks）
-    if (Game.time % 200 === 0) {
-        try {
-            report.reportPerformance();
-        } catch (error) {
-            report.error(`性能报告失败: ${error.message}`, 'main');
-        }
-    }
-    
-    // 安全状态报告（每50ticks）
-    if (Game.time % 50 === 0) {
-        try {
-            report.reportSecurityStatus();
-        } catch (error) {
-            report.error(`安全报告失败: ${error.message}`, 'main');
-        }
-    }
-    
-    // 缓存统计报告（每500ticks）
-    if (Game.time % 500 === 0) {
-        try {
-            if (utils.CACHE && utils.CACHE.getStats) {
-                const cacheStats = utils.CACHE.getStats();
-                report.debug(`缓存统计: ${cacheStats.entries}个条目, ${cacheStats.memory}字节`, 'main');
-            }
-            
-            if (utils.ErrorHandler && utils.ErrorHandler.getErrorStats) {
-                const errorStats = utils.ErrorHandler.getErrorStats();
-                if (errorStats.total > 0) {
-                    report.debug(`错误统计: 总计${errorStats.total}个, 按类型: ${JSON.stringify(errorStats.byType)}`, 'main');
-                }
-            }
-        } catch (error) {
-            // 静默处理缓存统计错误
-        }
-    }
-    
-    // 优先级系统更新（每10ticks）
-    if (Game.time % 10 === 0) {
-        for (let roomName in Game.rooms) {
-            let room = Game.rooms[roomName];
-            if (room.controller && room.controller.my) {
-                try {
-                    if (utils.PRIORITY_SYSTEM && utils.PRIORITY_SYSTEM.calculateRoomPriority) {
-                        const priority = utils.PRIORITY_SYSTEM.calculateRoomPriority(room);
-                        if (!room.memory.priorityMode || room.memory.priorityMode.mode !== priority) {
-                            room.memory.priorityMode = {
-                                mode: priority,
-                                lastUpdate: Game.time,
-                                suggestions: utils.PRIORITY_SYSTEM.getPrioritySuggestions ? 
-                                    utils.PRIORITY_SYSTEM.getPrioritySuggestions(room) : []
-                            };
-                            report.debug(`房间 ${roomName} 优先级更新为: ${priority}`, 'priority');
-                        }
-                    }
-                } catch (error) {
-                    // 静默处理优先级计算错误
-                }
-            }
-        }
-    }
-    
-    // 设置日志级别（游戏开始时）
-    if (Game.time === 1) {
-        report.setLogLevel('INFO');
-        report.info('系统初始化完成', 'main');
-        report.info(`房间数量: ${Object.keys(Game.rooms).length}`, 'main');
-        report.info(`单位数量: ${Object.keys(Game.creeps).length}`, 'main');
-    }
-    
-    // 每1000ticks显示系统摘要
-    if (Game.time % 1000 === 0) {
-        try {
-            const rooms = Object.keys(Game.rooms).filter(name => 
-                Game.rooms[name].controller && Game.rooms[name].controller.my
-            ).length;
-            
-            const creeps = Object.keys(Game.creeps).length;
-            const spawns = Object.keys(Game.spawns).length;
-            const cpuUsage = (Game.cpu.getUsed() / Game.cpu.limit * 100).toFixed(1);
-            
-            report.info(`系统摘要 - 房间:${rooms} 单位:${creeps} 生成点:${spawns} CPU:${cpuUsage}%`, 'summary');
-        } catch (error) {
-            // 静默处理摘要错误
-        }
+        
+        // 输出状态报告
+        report.outputReport();
+        
+    } catch (error) {
+        logger.error(`Main loop error: ${error}`, 'global');
     }
 };
+
+// 处理单个房间
+function handleRoom(room) {
+    const roomName = room.name;
+    
+    try {
+        // 初始化模块
+        initManagers(room);
+        
+        // 运行完整系统管理器
+        runManagers(room);
+        
+        // 运行角色逻辑
+        runRoles(room);
+        
+    } catch (error) {
+        logger.error(`Room ${roomName} error: ${error}`, roomName);
+    }
+}
+
+// 初始化管理器
+function initManagers(room) {
+    const roomName = room.name;
+    
+    // 初始化物流管理器
+    logisticsManager.init(room);
+    
+    // 初始化生成管理器
+    spawnManager.init(room);
+    
+    // 初始化建筑管理器
+    constructionManager.init(room);
+    
+    // 初始化资源管理器
+    resourceManager.init(room);
+    
+    // 初始化塔管理器
+    towerManager.init(room);
+    
+    // 初始化房间管理器
+    roomManager.init(room);
+    
+    // 初始化扩张管理器
+    expansionManager.init(room);
+    
+    // 初始化远程采矿管理器
+    remoteMiningManager.init(room);
+    
+    // 初始化市场管理器
+    marketManager.init(room);
+    
+    // 初始化升级管理器
+    upgradeManager.init(room);
+    
+    // 初始化任务管理器
+    taskManager.init(room);
+    
+    // 初始化AI管理器
+    aiManager.init(room);
+}
+
+// 运行管理器
+function runManagers(room) {
+    // 运行物流管理器
+    logisticsManager.run(room);
+    
+    // 运行生成管理器
+    spawnManager.run(room);
+    
+    // 运行建筑管理器
+    constructionManager.run(room);
+    
+    // 运行资源管理器
+    resourceManager.run(room);
+    
+    // 运行塔管理器
+    towerManager.run(room);
+    
+    // 运行房间管理器
+    roomManager.run(room);
+    
+    // 运行扩张管理器
+    expansionManager.run(room);
+    
+    // 运行远程采矿管理器
+    remoteMiningManager.run(room);
+    
+    // 运行市场管理器
+    marketManager.run(room);
+    
+    // 运行升级管理器
+    upgradeManager.run(room);
+    
+    // 运行任务管理器
+    taskManager.run(room);
+    
+    // 运行AI管理器
+    aiManager.run(room);
+}
+
+// 运行角色逻辑
+function runRoles(room) {
+    const creeps = room.find(FIND_MY_CREEPS);
+    
+    creeps.forEach(creep => {
+        try {
+            const role = creep.memory.role;
+            
+            if (roles[role]) {
+                roles[role].run(creep);
+            } else {
+                logger.warn(`Unknown role: ${role} for creep ${creep.name}`, room.name);
+                // 为未知角色分配默认角色
+                creep.memory.role = 'harvester';
+                if (roles.harvester) {
+                    roles.harvester.run(creep);
+                }
+            }
+        } catch (error) {
+            logger.error(`Creep ${creep.name} error: ${error}`, room.name);
+        }
+    });
+}
+
+// 清理内存
+function cleanupMemory() {
+    // 清理死亡的creep内存
+    const deadCreeps = [];
+    for (const name in Memory.creeps) {
+        if (!Game.creeps[name]) {
+            deadCreeps.push(name);
+        }
+    }
+    deadCreeps.forEach(name => {
+        delete Memory.creeps[name];
+        if (config.global.debug) {
+            logger.debug(`Cleaned up memory for dead creep: ${name}`, 'global');
+        }
+    });
+    
+    // 清理无效的房间内存
+    const invalidRooms = [];
+    if (Memory.rooms) {
+        for (const roomName in Memory.rooms) {
+            if (!Game.rooms[roomName]) {
+                invalidRooms.push(roomName);
+            }
+        }
+    }
+    invalidRooms.forEach(roomName => {
+        delete Memory.rooms[roomName];
+        if (config.global.debug) {
+            logger.debug(`Cleaned up memory for invalid room: ${roomName}`, 'global');
+        }
+    });
+    
+    // 清理过期的路径缓存
+    if (Game.time % 100 === 0) {
+        const logisticsUtils = require('./utils.logistics');
+        if (logisticsUtils.cleanupPathCache) {
+            logisticsUtils.cleanupPathCache();
+        }
+    }
+    
+    // 清理过期的日志内存
+    if (Memory.logs && Memory.logs.length > 100) {
+        Memory.logs = Memory.logs.slice(-100);
+    }
+    
+    // 清理过期的标志
+    if (Memory.cleanupTick && Game.time - Memory.cleanupTick > config.global.memoryCheckInterval) {
+        Memory.cleanupTick = Game.time;
+        if (config.global.debug) {
+            logger.debug(`Memory cleanup completed`, 'global');
+        }
+    } else if (!Memory.cleanupTick) {
+        Memory.cleanupTick = Game.time;
+    }
+    
+    // 清理房间内过期的物流内存
+    for (const roomName in Game.rooms) {
+        const room = Game.rooms[roomName];
+        if (room.controller && room.controller.my && Memory.rooms && Memory.rooms[roomName] && Memory.rooms[roomName].logistics) {
+            const logistics = Memory.rooms[roomName].logistics;
+            if (logistics.lastUpdate && Game.time - logistics.lastUpdate > config.room.logisticsUpdateInterval * 5) {
+                delete Memory.rooms[roomName].logistics;
+                if (config.global.debug) {
+                    logger.debug(`Cleaned up expired logistics memory for room: ${roomName}`, roomName);
+                }
+            }
+        }
+    }
+}
+
+// 初始化全局内存
+if (!Memory.global) {
+    Memory.global = {
+        version: config.global.version,
+        lastInit: Game.time,
+        stats: {
+            creeps: 0,
+            rooms: 0,
+            energy: 0,
+        },
+    };
+    logger.info(`Initialized global memory`, 'global');
+}
+
+// 更新全局统计
+function updateGlobalStats() {
+    const creeps = Object.keys(Game.creeps).length;
+    const rooms = Object.keys(Game.rooms).length;
+    let totalEnergy = 0;
+    
+    for (const roomName in Game.rooms) {
+        const room = Game.rooms[roomName];
+        if (room.controller && room.controller.my) {
+            totalEnergy += room.energyAvailable;
+        }
+    }
+    
+    Memory.global.stats = {
+        creeps: creeps,
+        rooms: rooms,
+        energy: totalEnergy,
+        lastUpdate: Game.time,
+    };
+}
+
+// 定期更新全局统计
+if (Game.time % 100 === 0) {
+    updateGlobalStats();
+}
+
+// 日志系统初始化
+logger.log('info', `Screeps AI system initialized - Version ${config.global.version}`, 'global');
